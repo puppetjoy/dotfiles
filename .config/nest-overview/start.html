@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<title>Reconnecting to Nest Overview</title>
+<style>
+  body { margin: 0; height: 100vh; display: grid; place-items: center;
+         background: #111217; color: #ddd; text-align: center; font: 2vw system-ui; }
+  h1 { margin: 0; color: #fff; font-size: 4vw; }
+  p { margin: .6em; color: #ffb357; }
+</style>
+<main>
+  <h1>Nest Overview</h1>
+  <p>Reconnecting to Grafana…</p>
+  The dashboard will open automatically.
+</main>
+<script>
+  // Let Firefox handle TLS and client authentication. An image must decode:
+  // a gateway error or login page is not a successful probe.
+  const originURL = 'https://grafana-eagle.eyrie';
+  function check() {
+    const icon = new Image();
+    const timeout = setTimeout(retry, 15000);
+    function retry() {
+      clearTimeout(timeout);
+      icon.onload = icon.onerror = null;
+      icon.removeAttribute('src');
+      setTimeout(check, 10000);
+    }
+    icon.onerror = retry;
+    icon.onload = () => {
+      clearTimeout(timeout);
+      location.replace(originURL + '/d/nest-overview/nest-overview?kiosk&refresh=1m');
+    };
+    icon.src = originURL + '/public/img/grafana_icon.svg?check=' + Date.now();
+  }
+  check();
+</script>
+</html>
