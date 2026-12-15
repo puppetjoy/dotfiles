@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+
+profile=$HOME/.local/share/nest-overview/firefox
+prefs=$HOME/.config/nest-overview/user.js
+url='https://grafana-eagle.eyrie/d/nest-overview/nest-overview?kiosk&refresh=1m'
+
+# Never overwrite a local preference file or touch the provisioned NSS store
+if [ "$(readlink "$profile/user.js" || :)" != "$prefs" ]; then
+    ln -sT "$prefs" "$profile/user.js"
+fi
+
+# The reader requires a client certificate. Only Firefox has it; wait for
+# the expected TLS gateway response rather than opening a network error tab
+until curl -qsS --max-time 10 "$url" | grep -Fq '400 No required SSL certificate was sent'; do
+    sleep 15
+done
+
+exec firefox --no-remote --profile "$profile" --kiosk "$url"

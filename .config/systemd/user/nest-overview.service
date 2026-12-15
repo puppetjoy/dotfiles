@@ -1,0 +1,21 @@
+[Unit]
+Description=Nest Overview kiosk on Eagle
+ConditionHost=eagle
+ConditionUser=joy
+ConditionEnvironment=SWAYSOCK
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionPathExists=%h/.local/share/nest-overview/firefox/cert9.db
+ConditionPathExists=%h/.local/share/nest-overview/firefox/key4.db
+PartOf=sway-session.target
+After=sway-session-pre.target
+StartLimitIntervalSec=5min
+StartLimitBurst=5
+
+[Service]
+Environment=MOZ_ENABLE_WAYLAND=1 MOZ_CRASHREPORTER_DISABLE=1
+ExecStart=%h/bin/nest-overview
+Restart=on-failure
+RestartSec=30s
+
+[Install]
+WantedBy=sway-session.target
