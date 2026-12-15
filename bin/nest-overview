@@ -1,19 +1,52 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
 
-profile=$HOME/.local/share/nest-overview/firefox
-prefs=$HOME/.config/nest-overview/user.js
-url='https://grafana-eagle.eyrie/d/nest-overview/nest-overview?kiosk&refresh=1m'
 
-# Never overwrite a local preference file or touch the provisioned NSS store
-if [ "$(readlink "$profile/user.js" || :)" != "$prefs" ]; then
-    ln -sT "$prefs" "$profile/user.js"
-fi
+def healthy(node, pid):
+    # Only inspect our Firefox window, not other sessions or browser profiles
+    if node.get('pid') == pid:
+        title = node.get('name') or ''
+        return title.startswith('Reconnecting to Nest Overview') or ' - Grafana' in title
+    return any(healthy(child, pid) for key in ('nodes', 'floating_nodes')
+               for child in node.get(key, []))
 
-# The reader requires a client certificate. Only Firefox has it; wait for
-# the expected TLS gateway response rather than opening a network error tab
-until curl -qsS --max-time 10 "$url" | grep -Fq '400 No required SSL certificate was sent'; do
-    sleep 15
-done
 
-exec firefox --no-remote --profile "$profile" --kiosk "$url"
+def supervise(browser):
+    # The service may disappear between the image probe and dashboard load.
+    # Give slow navigation time, but never strand a network/error page.
+    last_good = time.monotonic()
+    while True:
+        try:
+            return browser.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            tree = subprocess.check_output(['swaymsg', '-r', '-t', 'get_tree'], timeout=5)
+            if healthy(json.loads(tree), browser.pid):
+                last_good = time.monotonic()
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue  # No evidence of a bad page if Sway is unavailable
+        if time.monotonic() - last_good >= 90:
+            print('Dashboard did not load; restarting kiosk', flush=True)
+            browser.terminate()
+            return 1  # systemd cleans up the service group before restarting
+
+
+def main():
+    profile = Path.home() / '.local/share/nest-overview/firefox'
+    config = Path.home() / '.config/nest-overview'
+    link = profile / 'user.js'
+    prefs = config / 'user.js'
+    # Never overwrite local preferences or touch the provisioned NSS store
+    if not link.is_symlink() or os.readlink(link) != str(prefs):
+        link.symlink_to(prefs)
+    return supervise(subprocess.Popen(['firefox', '--no-remote', '--profile', str(profile),
+                                       '--kiosk', (config / 'start.html').as_uri()]))
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

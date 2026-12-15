@@ -1,5 +1,7 @@
 import os
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -26,7 +28,7 @@ class OverviewTest(unittest.TestCase):
             profile.mkdir(parents=True)
             (home / '.config').symlink_to(ROOT / '.config')
             for name, script in {
-                'curl': 'if ! test -e offline; then touch offline; exit 6; fi; echo "400 No required SSL certificate was sent"',
+                'curl': 'echo unexpected; exit 1',
                 'sleep': 'echo wait',
                 'firefox': 'printf "%s\\n" "$@"; exit "$RESULT"',
             }.items():
@@ -39,10 +41,36 @@ class OverviewTest(unittest.TestCase):
                                               PATH=directory + ':/usr/bin:/bin'),
                                      text=True, stdout=subprocess.PIPE)
                 self.assertEqual(run.returncode, status)
-                self.assertEqual(run.stdout.splitlines(), (['wait'] if status else []) + [
+                self.assertEqual(run.stdout.splitlines(), [
                     '--no-remote', '--profile', str(profile), '--kiosk',
-                    'https://grafana-eagle.eyrie/d/nest-overview/nest-overview?kiosk&refresh=1m'])
+                    (home / '.config/nest-overview/start.html').as_uri()])
                 self.assertIn('Select Automatically', (profile / 'user.js').read_text())
+
+    @unittest.skipUnless(shutil.which('node'), 'requires Node.js')
+    def test_delayed_readiness(self):
+        subprocess.run(['node', ROOT / 'test/nest_overview_test.js'], check=True, timeout=5)
+
+    def test_navigation_guard(self):
+        from unittest.mock import Mock, patch
+        supervise = runpy.run_path(str(ROOT / 'bin/nest-overview'))['supervise']
+        browser = Mock(pid=42)
+        browser.wait.side_effect = subprocess.TimeoutExpired('firefox', 15)
+        with patch('time.monotonic', side_effect=[0, 15, 90]), \
+             patch('subprocess.check_output', return_value=b'{"pid":42,"name":"502"}'):
+            self.assertEqual(supervise(browser), 1)
+        browser.terminate.assert_called_once()
+
+    def test_window_identity(self):
+        guard = runpy.run_path(str(ROOT / 'bin/nest-overview'))['healthy']
+        window = {'pid': 42, 'name': 'Nest Overview - Dashboards - Grafana — Mozilla Firefox'}
+        tree = {'nodes': [{'floating_nodes': [window]}]}
+        self.assertTrue(guard(tree, 42))
+        self.assertFalse(guard(tree, 43))
+        window['name'] = 'Reconnecting to Nest Overview — Mozilla Firefox'
+        self.assertTrue(guard(tree, 42))
+        for title in ('Problem loading page', '502 Bad Gateway', 'Grafana', None):
+            window['name'] = title
+            self.assertFalse(guard(tree, 42))
 
 
 if __name__ == '__main__':
