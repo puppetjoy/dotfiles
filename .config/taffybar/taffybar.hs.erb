@@ -7,18 +7,21 @@ import Control.Monad
 import Control.Monad.IO.Class
 import Control.Monad.Reader.Class
 import Control.Monad.Trans.Class
+import Control.Monad.Trans.Reader (runReaderT)
+import Data.IORef
 import Data.Int
 import Data.List
 import Data.List.Utils (replace)
 import qualified Data.Map as M
 import qualified Data.Text as T
+import qualified GI.GLib as GLib
 import qualified GI.Gtk as Gtk
 import qualified GI.Gdk as Gdk
 import System.Directory
 import System.Posix.Signals
 import System.Process
 import System.Taffybar
-import System.Taffybar.Context (TaffyIO)
+import System.Taffybar.Context (TaffyIO, subscribeToPropertyEvents, unsubscribe)
 import System.Taffybar.SimpleConfig
 import System.Taffybar.Widget.CommandRunner
 import System.Taffybar.Widget.Layout
@@ -92,6 +95,36 @@ workspacesConfig = defaultWorkspacesConfig
     , urgentWorkspaceState = True
     }
 
+-- Taffybar 4.0.0 only refreshes on events. Keep its workspace snapshot,
+-- controllers and click handling, but coalesce hints on the GTK thread and
+-- reconcile even when the final notification never arrived. No icons or
+-- geometry-dependent sorting here, so ConfigureNotify isn't needed.
+workspaceStrip :: WorkspacesConfig -> TaffyIO Gtk.Widget
+workspaceStrip cfg = do
+    context <- ask
+    box <- liftIO $ Gtk.boxNew Gtk.OrientationHorizontal (fromIntegral $ widgetGap cfg)
+    controllers <- liftIO $ newMVar M.empty
+    snapshot <- liftIO $ newMVar M.empty
+    let ctx = WorkspacesContext controllers snapshot box cfg context
+        refresh = runReaderT updateAllWorkspaceWidgets ctx
+        hints = [ewmhCurrentDesktop, ewmhDesktopNames, ewmhClientList,
+                 ewmhWMDesktop, "_XMONAD_VISIBLE_WORKSPACES", "WM_HINTS"]
+    let ticksPerRefresh = 20 :: Int
+    countdown <- liftIO $ newIORef ticksPerRefresh
+    subscription <- subscribeToPropertyEvents hints $ \_ -> liftIO $ atomicWriteIORef countdown 1
+    liftIO $ do
+        _ <- widgetSetClassGI box (T.pack "workspaces")
+        refresh
+        timer <- GLib.timeoutAdd GLib.PRIORITY_DEFAULT 100 $ do
+            due <- atomicModifyIORef' countdown $ \n ->
+                if n <= 1 then (ticksPerRefresh, True) else (n - 1, False)
+            when due refresh
+            return True
+        _ <- Gtk.onWidgetUnrealize box $ do
+            void $ GLib.sourceRemove timer
+            runReaderT (unsubscribe subscription) context
+        Gtk.toWidget box
+
 windowsConfig :: WindowsConfig
 windowsConfig = defaultWindowsConfig
     { getActiveLabel = activeWindowLabeler }
@@ -114,7 +147,7 @@ taffybarConfig = defaultSimpleTaffyConfig
     , widgetSpacing  = 0
     }
   where
-    workspaces    = workspacesNew Main.workspacesConfig
+    workspaces    = workspaceStrip Main.workspacesConfig
     windows       = windowsNew windowsConfig
     clock         = textClockNew Nothing ((colorize "<%= dark[0x02].web %>" "<%= dark[0x01].web %>" "\xe0b2") ++ (colorize "<%= dark[0x05].web %>" "<%= dark[0x02].web %>" " %a %b %_d %r ")) 1
     statusWidgets = map statusWidget ["vpn", "screensaver", "backlight", "audio", "network", "power", "load"]
